@@ -153,7 +153,13 @@
         <div><label for="payMethod">Paid by</label><input id="payMethod" list="methods" value="Mobile Money"></div>
       </div>
       <datalist id="methods"><option>Cash</option><option>Mobile Money</option><option>Card</option><option>Bank transfer</option></datalist>
-      <div id="pfBox" class="hidden mb"><label for="pfDays">Prices valid for (days)</label><input id="pfDays" type="number" inputmode="numeric" min="1" max="365" value="14"></div>
+      <div id="pfBox" class="hidden mb">
+        <div class="row mb">
+          <div><label for="pfDisc">Discount %</label><input id="pfDisc" type="number" inputmode="decimal" min="0" max="100" step="any" value="0"></div>
+          <div><label for="pfTax">Tax %</label><input id="pfTax" type="number" inputmode="decimal" min="0" max="100" step="any" value="0"></div>
+        </div>
+        <label for="pfDays">Prices valid for (days)</label><input id="pfDays" type="number" inputmode="numeric" min="1" max="365" value="14">
+      </div>
       <div id="payBox">
       <div class="row mb">
         <div><label for="paidNow">Amount paid (GH₵)</label><input id="paidNow" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Full amount"></div>
@@ -296,7 +302,7 @@
       <button class="primary full" id="saveShop" style="margin-top:12px">Save</button>
       <p class="note" id="savedNote"></p>
     </div>
-    <p class="note" style="text-align:center;margin:0 0 12px">Kontaa version 26 Nov 2026 (full-page pro forma)</p>
+    <p class="note" style="text-align:center;margin:0 0 12px">Kontaa version 12 Dec 2026 (pro forma discount and tax %)</p>
     <div class="card" id="accessCard">
       <h2>Owner access</h2>
       <div id="accessBody"></div>
@@ -871,7 +877,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
   clear.className = "chip"; clear.textContent = "Clear";
   clear.onclick = () => { $("paidNow").value = ""; recalc(); };
   $("notes").appendChild(clear);
-  ["discount", "paidNow"].forEach(id => $(id).addEventListener("input", recalc));
+  ["discount", "paidNow", "pfDisc", "pfTax"].forEach(id => $(id).addEventListener("input", recalc));
 
   function readItems() {
     return [...$("items").children].map(el => ({
@@ -889,6 +895,16 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     const tax = shop.vat ? taxable * (shop.vatRate || 0) / 100 : 0;
     return { subtotal: r2(subtotal), discount: r2(disc), tax: r2(tax), total: r2(taxable + tax) };
   }
+  // Pro formas take discount and tax as percentages: discount off the subtotal, then tax on what's left.
+  const pct = (id) => Math.min(Math.max(parseFloat($(id).value) || 0, 0), 100);
+  function pfCompute(items) {
+    const discountPct = pct("pfDisc"), taxPct = pct("pfTax");
+    const subtotal = items.reduce((s, i) => s + i.qty * i.price, 0);
+    const disc = subtotal * discountPct / 100, tax = (subtotal - disc) * taxPct / 100;
+    return { subtotal: r2(subtotal), discount: r2(disc), tax: r2(tax), total: r2(subtotal - disc + tax), discountPct, vatRate: taxPct };
+  }
+  const discLabel = (d) => d.discountPct ? `Discount (${d.discountPct}%)` : "Discount";
+  const taxLabel = (d) => d.discountPct != null ? `Tax (${d.vatRate}%)` : `VAT & levies (${d.vatRate}%)`;
   // One "amount paid" box works out everything: paid toward the sale, change to give back, and balance due.
   function payment(total) {
     const v = $("paidNow").value.trim();
@@ -901,12 +917,14 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
   function recalc() {
     const items = readItems();
     items.forEach(i => i.el.querySelector(".line-total").textContent = i.qty && i.price ? `${i.qty} × ${cedi(i.price)} = ${cedi(i.qty * i.price)}` : "");
-    const t = compute(items, parseFloat($("discount").value));
-    const pay = docMode === "pf" ? { given: null, change: 0, due: 0 } : payment(t.total);
+    const pf = docMode === "pf";
+    const t = pf ? pfCompute(items) : compute(items, parseFloat($("discount").value));
+    const pay = pf ? { given: null, change: 0, due: 0 } : payment(t.total);
     $("totals").innerHTML =
       `<div><span>Subtotal</span><span>${cedi(t.subtotal)}</span></div>` +
-      (t.discount ? `<div><span>Discount</span><span>−${cedi(t.discount)}</span></div>` : "") +
-      (shop.vat ? `<div><span>VAT & levies (${shop.vatRate}%)</span><span>${cedi(t.tax)}</span></div>` : "") +
+      (t.discount ? `<div><span>${pf ? discLabel(t) : "Discount"}</span><span>−${cedi(t.discount)}</span></div>` : "") +
+      (pf ? (t.vatRate ? `<div><span>${taxLabel(t)}</span><span>${cedi(t.tax)}</span></div>` : "")
+          : shop.vat ? `<div><span>VAT & levies (${shop.vatRate}%)</span><span>${cedi(t.tax)}</span></div>` : "") +
       `<div class="grand"><span>Total</span><span>${cedi(t.total)}</span></div>` +
       (pay.given != null ? `<div><span>Amount paid</span><span>${cedi(pay.given)}</span></div>` : "") +
       (pay.change > 0 ? `<div class="grand" style="color:var(--accent)"><span>Change <span style="color:var(--gold)">●</span></span><span>${cedi(pay.change)}</span></div>` : "") +
@@ -1321,6 +1339,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
 
   function resetForm() {
     convertingFrom = null; $("convNote").classList.add("hidden");
+    $("pfDisc").value = 0;
     ["cName", "cPhone", "cEmail", "cAddr", "payRef", "paidNow", "prodSearch"].forEach(id => $(id).value = "");
     $("discount").value = 0;
     $("items").innerHTML = "";
@@ -1348,6 +1367,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     $("dtReceipt").classList.toggle("on", !pf); $("dtPf").classList.toggle("on", pf);
     ["pfBox", "pfIntro", "pfListCard", "cAddrBox"].forEach(id => $(id).classList.toggle("hidden", !pf));
     $("payBox").classList.toggle("hidden", pf); $("payMethod").parentElement.classList.toggle("hidden", pf);
+    $("discount").parentElement.classList.toggle("hidden", pf);
+    if (pf && !$("pfTax").dataset.touched) $("pfTax").value = shop.vat ? shop.vatRate : 0;   // start from the shop's tax rate
     $("payH2").textContent = pf ? "Total" : "Payment";
     $("makeReceipt").textContent = pf ? "Create pro forma" : "Create receipt";
     $("err").textContent = "";
@@ -1356,6 +1377,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
   }
   $("dtReceipt").onclick = () => setDocMode("receipt");
   $("dtPf").onclick = () => setDocMode("pf");
+  $("pfTax").addEventListener("input", () => $("pfTax").dataset.touched = "1");
   const pfExpired = (f) => new Date(f.validUntil) < new Date(new Date().toDateString());
   const pfStatus = (f) => f.receiptNo ? "Sold, receipt " + f.receiptNo : (pfExpired(f) ? "Expired " : "Valid until ") + fmtDate(f.validUntil);
   const longDate = (d) => new Date(d).toLocaleDateString("en-GH", { dateStyle: "medium" });
@@ -1373,8 +1395,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     f.items.forEach(i => { L.push(i.name); L.push(`  ${i.qty} x ${cedi(i.price)} = ${cedi(i.qty * i.price)}`); });
     L.push("------------------------------");
     L.push("Subtotal: " + cedi(f.subtotal));
-    if (f.discount) L.push("Discount: -" + cedi(f.discount));
-    if (f.tax) L.push(`VAT & levies (${f.vatRate}%): ${cedi(f.tax)}`);
+    if (f.discount) L.push(discLabel(f) + ": -" + cedi(f.discount));
+    if (f.tax) L.push(`${taxLabel(f)}: ${cedi(f.tax)}`);
     L.push("TOTAL: " + cedi(f.total));
     L.push("");
     L.push("This is a quote, not a receipt or tax invoice. No payment has been received. Prices may change after the date above.");
@@ -1460,8 +1482,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     // Totals under the last two columns
     if (y > 297 - 105) { doc.addPage(); y = M; }   // keep totals, note and signatures together
     const tot = [["Subtotal", f.subtotal]];
-    if (f.discount) tot.push(["Discount", -f.discount]);
-    if (f.tax) tot.push([`VAT & levies (${f.vatRate}%)`, f.tax]);
+    if (f.discount) tot.push([discLabel(f), -f.discount]);
+    if (f.tax) tot.push([taxLabel(f), f.tax]);
     tot.push(["Total GHS", f.total]);
     tot.forEach(([k, v], i) => {
       const last = i === tot.length - 1;
@@ -1506,7 +1528,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     phone: f.customer.phone, email: f.customer.email, pdf,
     onSent: (ch) => { f.sentVia = f.sentVia || []; if (!f.sentVia.includes(ch)) { f.sentVia.push(ch); f.at = Date.now(); savePf(); } }
   });
-  function makeProforma(items, t, name, phoneRaw) {
+  function makeProforma(items, _t, name, phoneRaw) {
+    const t = pfCompute(items);
     if (!name) return $("err").textContent = "Add the customer's name. A pro forma is made out to someone.";
     const days = Math.min(Math.max(parseInt($("pfDays").value, 10) || 14, 1), 365);
     const now = new Date(), until = new Date(now);
@@ -1517,7 +1540,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
       date: now.toISOString(), validUntil: until.toISOString(),
       customer: { name, phone: phoneRaw, email: $("cEmail").value.trim(), addr: $("cAddr").value.trim() },
       items: items.map(({ name, qty, price }) => ({ name, qty, price })),
-      ...t, vatRate: shop.vat ? shop.vatRate : 0, receiptNo: null, sentVia: [], at: Date.now()
+      ...t, receiptNo: null, sentVia: [], at: Date.now()
     };
     let pdf;
     try { pdf = pfPdf(f); }
@@ -1551,7 +1574,9 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     convertingFrom = f.id;
     const n = $("convNote");
     n.className = pfExpired(f) ? "warn mb" : "ok";
-    n.textContent = `Selling pro forma ${f.no} for ${f.customer.name}.` + (pfExpired(f) ? ` It expired on ${fmtDate(f.validUntil)}, so check the prices first.` : " Take the payment, then tap Create receipt.");
+    const taxDiffers = (f.vatRate || 0) !== (shop.vat ? shop.vatRate || 0 : 0);
+    n.textContent = `Selling pro forma ${f.no} for ${f.customer.name}.` + (pfExpired(f) ? ` It expired on ${fmtDate(f.validUntil)}, so check the prices first.` : " Take the payment, then tap Create receipt.") +
+      (taxDiffers ? ` Note: the pro forma had ${f.vatRate || 0}% tax, but receipts use the tax setting in Shop (${shop.vat ? shop.vatRate : 0}%), so the total may differ.` : "");
     recalc(); window.scrollTo(0, 0);
   }
 
