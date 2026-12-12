@@ -46,6 +46,11 @@
   .row { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
   .mb { margin-bottom: 10px; }
   .item { display: grid; gap: 8px; grid-template-columns: 1fr 64px 92px 36px; align-items: end; margin-bottom: 8px; }
+  .item .disc-cell { display: none; }
+  #items.pf .item { grid-template-columns: 1fr 1fr 1fr 36px; }
+  #items.pf .item > div:first-child { grid-column: 1 / 4; grid-row: 1; }
+  #items.pf .item > button { grid-column: 4; grid-row: 1; }
+  #items.pf .item .disc-cell { display: block; }
   .item .line-total { grid-column: 1 / -1; font-size: 13px; color: var(--muted); text-align: right; margin-top: -4px; }
   button { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line);
     background: var(--card); color: var(--ink); cursor: pointer; }
@@ -155,8 +160,7 @@
       <datalist id="methods"><option>Cash</option><option>Mobile Money</option><option>Card</option><option>Bank transfer</option></datalist>
       <div id="pfBox" class="hidden mb">
         <div class="row mb">
-          <div><label for="pfDisc">Discount %</label><input id="pfDisc" type="number" inputmode="decimal" min="0" max="100" step="any" value="0"></div>
-          <div><label for="pfTax">Tax %</label><input id="pfTax" type="number" inputmode="decimal" min="0" max="100" step="any" value="0"></div>
+          <div><label for="pfTax">Tax % (charged after discounts)</label><input id="pfTax" type="number" inputmode="decimal" min="0" max="100" step="any" value="0"></div>
         </div>
         <label for="pfDays">Prices valid for (days)</label><input id="pfDays" type="number" inputmode="numeric" min="1" max="365" value="14">
       </div>
@@ -302,7 +306,7 @@
       <button class="primary full" id="saveShop" style="margin-top:12px">Save</button>
       <p class="note" id="savedNote"></p>
     </div>
-    <p class="note" style="text-align:center;margin:0 0 12px">Kontaa version 12 Dec 2026 (pro forma discount and tax %)</p>
+    <p class="note" style="text-align:center;margin:0 0 12px">Kontaa version 12 Dec 2026 (discount per item, tax after discount)</p>
     <div class="card" id="accessCard">
       <h2>Owner access</h2>
       <div id="accessBody"></div>
@@ -848,6 +852,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
       <div><label>Item</label><input class="i-name" list="prodNames"></div>
       <div><label>Qty</label><input class="i-qty" type="number" inputmode="decimal" min="0" step="any"></div>
       <div><label>Unit GH₵</label><input class="i-price" type="number" inputmode="decimal" min="0" step="0.01"></div>
+      <div class="disc-cell"><label>Discount %</label><input class="i-disc" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="0"></div>
       <button class="icon" title="Remove" aria-label="Remove item">✕</button>
       <div class="line-total"></div>`;
     el.querySelector(".i-name").value = name;
@@ -877,13 +882,14 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
   clear.className = "chip"; clear.textContent = "Clear";
   clear.onclick = () => { $("paidNow").value = ""; recalc(); };
   $("notes").appendChild(clear);
-  ["discount", "paidNow", "pfDisc", "pfTax"].forEach(id => $(id).addEventListener("input", recalc));
+  ["discount", "paidNow", "pfTax"].forEach(id => $(id).addEventListener("input", recalc));
 
   function readItems() {
     return [...$("items").children].map(el => ({
       name: el.querySelector(".i-name").value.trim(),
       qty: parseFloat(el.querySelector(".i-qty").value) || 0,
       price: parseFloat(el.querySelector(".i-price").value) || 0,
+      disc: docMode === "pf" ? Math.min(Math.max(parseFloat(el.querySelector(".i-disc").value) || 0, 0), 100) : 0,
       el
     }));
   }
@@ -897,14 +903,20 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
   }
   // Pro formas take discount and tax as percentages: discount off the subtotal, then tax on what's left.
   const pct = (id) => Math.min(Math.max(parseFloat($(id).value) || 0, 0), 100);
+  // Each item can have its own discount %. Tax is charged AFTER discounts, on what the customer
+  // actually pays, which is how VAT works: discounts given up front reduce the taxable amount.
+  const lineGross = (i) => r2(i.qty * i.price);
+  const lineDisc = (i) => r2(lineGross(i) * (i.disc || 0) / 100);
+  const lineNet = (i) => r2(lineGross(i) - lineDisc(i));
   function pfCompute(items) {
-    const discountPct = pct("pfDisc"), taxPct = pct("pfTax");
-    const subtotal = items.reduce((s, i) => s + i.qty * i.price, 0);
-    const disc = subtotal * discountPct / 100, tax = (subtotal - disc) * taxPct / 100;
-    return { subtotal: r2(subtotal), discount: r2(disc), tax: r2(tax), total: r2(subtotal - disc + tax), discountPct, vatRate: taxPct };
+    const taxPct = pct("pfTax");
+    const subtotal = r2(items.reduce((s, i) => s + lineGross(i), 0));
+    const disc = r2(items.reduce((s, i) => s + lineDisc(i), 0));
+    const tax = r2((subtotal - disc) * taxPct / 100);
+    return { subtotal, discount: disc, tax, total: r2(subtotal - disc + tax), vatRate: taxPct, itemDisc: true };
   }
-  const discLabel = (d) => d.discountPct ? `Discount (${d.discountPct}%)` : "Discount";
-  const taxLabel = (d) => d.discountPct != null ? `Tax (${d.vatRate}%)` : `VAT & levies (${d.vatRate}%)`;
+  const discLabel = (d) => d.itemDisc ? "Item discounts" : d.discountPct ? `Discount (${d.discountPct}%)` : "Discount";
+  const taxLabel = (d) => d.itemDisc || d.discountPct != null ? `Tax (${d.vatRate}%)` : `VAT & levies (${d.vatRate}%)`;
   // One "amount paid" box works out everything: paid toward the sale, change to give back, and balance due.
   function payment(total) {
     const v = $("paidNow").value.trim();
@@ -916,13 +928,15 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
 
   function recalc() {
     const items = readItems();
-    items.forEach(i => i.el.querySelector(".line-total").textContent = i.qty && i.price ? `${i.qty} × ${cedi(i.price)} = ${cedi(i.qty * i.price)}` : "");
+    items.forEach(i => i.el.querySelector(".line-total").textContent = !(i.qty && i.price) ? "" :
+      i.disc ? `${i.qty} × ${cedi(i.price)} = ${cedi(lineGross(i))} − ${i.disc}% = ${cedi(lineNet(i))}` : `${i.qty} × ${cedi(i.price)} = ${cedi(i.qty * i.price)}`);
     const pf = docMode === "pf";
     const t = pf ? pfCompute(items) : compute(items, parseFloat($("discount").value));
     const pay = pf ? { given: null, change: 0, due: 0 } : payment(t.total);
     $("totals").innerHTML =
       `<div><span>Subtotal</span><span>${cedi(t.subtotal)}</span></div>` +
       (t.discount ? `<div><span>${pf ? discLabel(t) : "Discount"}</span><span>−${cedi(t.discount)}</span></div>` : "") +
+      (pf && t.discount && t.vatRate ? `<div><span>After discounts</span><span>${cedi(t.subtotal - t.discount)}</span></div>` : "") +
       (pf ? (t.vatRate ? `<div><span>${taxLabel(t)}</span><span>${cedi(t.tax)}</span></div>` : "")
           : shop.vat ? `<div><span>VAT & levies (${shop.vatRate}%)</span><span>${cedi(t.tax)}</span></div>` : "") +
       `<div class="grand"><span>Total</span><span>${cedi(t.total)}</span></div>` +
@@ -1339,7 +1353,6 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
 
   function resetForm() {
     convertingFrom = null; $("convNote").classList.add("hidden");
-    $("pfDisc").value = 0;
     ["cName", "cPhone", "cEmail", "cAddr", "payRef", "paidNow", "prodSearch"].forEach(id => $(id).value = "");
     $("discount").value = 0;
     $("items").innerHTML = "";
@@ -1368,6 +1381,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     ["pfBox", "pfIntro", "pfListCard", "cAddrBox"].forEach(id => $(id).classList.toggle("hidden", !pf));
     $("payBox").classList.toggle("hidden", pf); $("payMethod").parentElement.classList.toggle("hidden", pf);
     $("discount").parentElement.classList.toggle("hidden", pf);
+    $("items").classList.toggle("pf", pf);
     if (pf && !$("pfTax").dataset.touched) $("pfTax").value = shop.vat ? shop.vatRate : 0;   // start from the shop's tax rate
     $("payH2").textContent = pf ? "Total" : "Payment";
     $("makeReceipt").textContent = pf ? "Create pro forma" : "Create receipt";
@@ -1392,10 +1406,11 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     if (f.customer.addr) L.push("Address: " + f.customer.addr);
     if (f.customer.phone) L.push("Phone: " + f.customer.phone);
     L.push("------------------------------");
-    f.items.forEach(i => { L.push(i.name); L.push(`  ${i.qty} x ${cedi(i.price)} = ${cedi(i.qty * i.price)}`); });
+    f.items.forEach(i => { L.push(i.name); L.push(`  ${i.qty} x ${cedi(i.price)} = ${cedi(lineGross(i))}`); if (i.disc) L.push(`  less ${i.disc}% = ${cedi(lineNet(i))}`); });
     L.push("------------------------------");
     L.push("Subtotal: " + cedi(f.subtotal));
     if (f.discount) L.push(discLabel(f) + ": -" + cedi(f.discount));
+    if (f.discount && f.tax) L.push("After discounts: " + cedi(f.subtotal - f.discount));
     if (f.tax) L.push(`${taxLabel(f)}: ${cedi(f.tax)}`);
     L.push("TOTAL: " + cedi(f.total));
     L.push("");
@@ -1450,7 +1465,10 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     client.forEach((l, i) => doc.text(pdfText(l), M + 46, y + i * 5));
     y += Math.max(1, client.length) * 5 + 4;
     // Item table
-    const cols = [{ t: "Qty", w: 18, a: "center" }, { t: "Description", w: 92, a: "left" }, { t: "Unit Price", w: 35, a: "right" }, { t: "Amount GHS", w: 35, a: "right" }];
+    const anyDisc = f.items.some(i => i.disc);
+    const cols = anyDisc
+      ? [{ t: "Qty", w: 16, a: "center", k: "qty" }, { t: "Description", w: 76, a: "left", k: "desc" }, { t: "Unit Price", w: 30, a: "right", k: "price" }, { t: "Disc. %", w: 20, a: "right", k: "disc" }, { t: "Amount GHS", w: 38, a: "right", k: "amt" }]
+      : [{ t: "Qty", w: 18, a: "center", k: "qty" }, { t: "Description", w: 92, a: "left", k: "desc" }, { t: "Unit Price", w: 35, a: "right", k: "price" }, { t: "Amount GHS", w: 35, a: "right", k: "amt" }];
     const cx = []; cols.reduce((acc, c) => (cx.push(acc), acc + c.w), M);
     const head = () => {
       doc.setFillColor(green[0], green[1], green[2]); doc.rect(M, y, R - M, 8, "F");
@@ -1464,7 +1482,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
       cx.slice(1).forEach(v => doc.line(v, top, v, top + h));
     };
     head();
-    const rows = f.items.map(i => ({ qty: String(i.qty), desc: doc.splitTextToSize(pdfText(i.name), cols[1].w - 4), price: num(i.price), amt: num(i.qty * i.price) }));
+    const rows = f.items.map(i => ({ qty: String(i.qty), desc: doc.splitTextToSize(pdfText(i.name), cols[1].w - 4), price: num(i.price),
+      disc: i.disc ? String(i.disc) : "", amt: num(lineNet(i)) }));
     while (rows.length < 8) rows.push(null);   // a few empty lines, like the printed book
     rows.forEach(r => {
       const h = r ? Math.max(8, r.desc.length * 4.6 + 3.4) : 8;
@@ -1472,10 +1491,11 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
       grid(y, h);
       if (r) {
         doc.setFontSize(10);
-        doc.text(r.qty, cx[0] + cols[0].w / 2, y + 5.4, { align: "center" });
-        r.desc.forEach((l, j) => doc.text(l, cx[1] + 2, y + 5.4 + j * 4.6));
-        doc.text(r.price, cx[2] + cols[2].w - 2, y + 5.4, { align: "right" });
-        doc.text(r.amt, cx[3] + cols[3].w - 2, y + 5.4, { align: "right" });
+        cols.forEach((c, n) => {
+          if (c.k === "desc") return r.desc.forEach((l, j) => doc.text(l, cx[n] + 2, y + 5.4 + j * 4.6));
+          if (c.k === "qty") return doc.text(r.qty, cx[n] + c.w / 2, y + 5.4, { align: "center" });
+          doc.text(r[c.k], cx[n] + c.w - 2, y + 5.4, { align: "right" });
+        });
       }
       y += h;
     });
@@ -1483,12 +1503,14 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
     if (y > 297 - 105) { doc.addPage(); y = M; }   // keep totals, note and signatures together
     const tot = [["Subtotal", f.subtotal]];
     if (f.discount) tot.push([discLabel(f), -f.discount]);
+    if (f.discount && f.tax) tot.push(["After discounts", r2(f.subtotal - f.discount)]);
     if (f.tax) tot.push([taxLabel(f), f.tax]);
     tot.push(["Total GHS", f.total]);
     tot.forEach(([k, v], i) => {
       const last = i === tot.length - 1;
-      if (last) { doc.setFillColor(232, 243, 239); doc.rect(cx[2], y, cols[2].w + cols[3].w, 9, "F"); }
-      doc.setDrawColor(150, 150, 150); doc.rect(cx[2], y, cols[2].w + cols[3].w, last ? 9 : 7); doc.line(cx[3], y, cx[3], y + (last ? 9 : 7));
+      const tx = cx[2], tw = R - cx[2], vx = cx[cols.length - 1], h = last ? 9 : 7;
+      if (last) { doc.setFillColor(232, 243, 239); doc.rect(tx, y, tw, h, "F"); }
+      doc.setDrawColor(150, 150, 150); doc.rect(tx, y, tw, h); doc.line(vx, y, vx, y + h);
       doc.setFont("helvetica", last ? "bold" : "normal"); doc.setFontSize(last ? 11 : 10); last ? color(green) : color(ink);
       doc.text(k, cx[2] + 2, y + (last ? 6 : 5));
       doc.text((v < 0 ? "-" : "") + num(Math.abs(v)), R - 2, y + (last ? 6 : 5), { align: "right" });
@@ -1539,7 +1561,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
       id: b64url(crypto.getRandomValues(new Uint8Array(9))), no: "PF-" + String(n).padStart(5, "0"),
       date: now.toISOString(), validUntil: until.toISOString(),
       customer: { name, phone: phoneRaw, email: $("cEmail").value.trim(), addr: $("cAddr").value.trim() },
-      items: items.map(({ name, qty, price }) => ({ name, qty, price })),
+      items: items.map(({ name, qty, price, disc }) => ({ name, qty, price, ...(disc ? { disc } : {}) })),
       ...t, receiptNo: null, sentVia: [], at: Date.now()
     };
     let pdf;
